@@ -1,69 +1,136 @@
-import Image from "next/image";
+"use client";
 
-export default function Home() {
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { makeRoomCode } from "@/lib/game/board";
+import { usePlayer } from "@/lib/player/usePlayer";
+
+export default function HomePage() {
+  const router = useRouter();
+  const { playerName, hasNickname, hydrated, updateName } = usePlayer();
+  const [joinCode, setJoinCode] = useState("");
+  const [nameError, setNameError] = useState(false);
+
+  const requireNickname = () => {
+    if (!hasNickname) {
+      setNameError(true);
+      document.getElementById("nickname")?.focus();
+      return false;
+    }
+    setNameError(false);
+    return true;
+  };
+
+  const startSolo = () => {
+    if (!requireNickname()) return;
+    router.push("/play");
+  };
+
+  const createPvpRoom = () => {
+    if (!requireNickname()) return;
+    const code = makeRoomCode(5);
+    router.push(`/room/${code}?host=1`);
+  };
+
+  const joinPvpRoom = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!requireNickname()) return;
+    const cleaned = joinCode.trim().toUpperCase();
+    if (!cleaned) return;
+    router.push(`/room/${cleaned}`);
+  };
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
+    <main className="mx-auto max-w-md px-5 py-14 space-y-8">
+      <header className="text-center space-y-2">
+        <div className="inline-block px-3 py-1 rounded-full text-xs font-medium bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--accent-bright)]">
+          4×4 Word Duel
+        </div>
+        <h1 className="text-4xl font-extrabold tracking-tight text-[var(--text-main)]">
+          Tile<span className="text-[var(--accent-bright)]">Hunt</span>
+        </h1>
+        <p className="text-sm text-[var(--text-muted)]">
+          Solo practice with a local dictionary or live 1v1 duels with a friend.
+        </p>
+      </header>
+
+      <div className="p-4 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-2">
+        <label
+          htmlFor="nickname"
+          className="block text-xs uppercase tracking-wider text-[var(--text-muted)]"
+        >
+          Your nickname
+        </label>
+        <input
+          id="nickname"
+          value={playerName}
+          onChange={(e) => {
+            updateName(e.target.value);
+            if (nameError && e.target.value.trim().length >= 2) {
+              setNameError(false);
+            }
+          }}
+          placeholder="e.g. Alex, Maya..."
+          maxLength={20}
+          className={`w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border text-sm text-[var(--text-main)] placeholder:text-[var(--text-muted)]/60 focus:outline-none ${
+            nameError
+              ? "border-red-500 focus:border-red-400"
+              : "border-[var(--border-subtle)] focus:border-[var(--border-accent)]"
+          }`}
         />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
+        {nameError ? (
+          <p className="text-xs text-red-400">
+            Enter a nickname (at least 2 characters) before starting a game.
           </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+        ) : (
+          <p className="text-xs text-[var(--text-muted)]">
+            Required for solo runs, 1v1 rooms, and the leaderboard.
+          </p>
+        )}
+      </div>
+
+      <div className="space-y-3">
+        <button
+          type="button"
+          onClick={startSolo}
+          disabled={!hydrated}
+          className={`block w-full text-center py-3.5 rounded-xl font-semibold bg-[var(--bg-surface)] text-[var(--text-main)] border border-[var(--border-subtle)] hover:border-[var(--border-accent)] transition cursor-pointer ${
+            hydrated && !hasNickname ? "opacity-60" : ""
+          }`}
+        >
+          Solo / Offline Practice
+        </button>
+
+        <button
+          type="button"
+          onClick={createPvpRoom}
+          disabled={!hydrated}
+          className={`w-full py-3.5 rounded-xl font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white shadow-[0_0_24px_var(--tile-active-glow)] transition cursor-pointer ${
+            hydrated && !hasNickname ? "opacity-60" : ""
+          }`}
+        >
+          Create 1v1 Room
+        </button>
+      </div>
+
+      <form onSubmit={joinPvpRoom} className="flex gap-2 pt-1">
+        <input
+          value={joinCode}
+          onChange={(e) => setJoinCode(e.target.value)}
+          placeholder="Room code (e.g. X7B4R)"
+          maxLength={8}
+          className="flex-1 px-3.5 py-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-sm uppercase text-[var(--text-main)] placeholder:normal-case placeholder:text-[var(--text-muted)]/60 focus:outline-none focus:border-[var(--border-accent)]"
+        />
+        <button
+          type="submit"
+          disabled={!hydrated}
+          className={`px-4 py-2.5 rounded-xl text-sm font-semibold bg-[var(--bg-elevated)] text-[var(--text-main)] border border-[var(--border-subtle)] hover:border-[var(--border-accent)] transition cursor-pointer ${
+            hydrated && !hasNickname ? "opacity-60" : ""
+          }`}
+        >
+          Join
+        </button>
+      </form>
+    </main>
   );
 }
