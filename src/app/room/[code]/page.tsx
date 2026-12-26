@@ -5,11 +5,26 @@ import { useParams, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { BoardGrid } from "@/components/game/BoardGrid";
 import { generateBoard } from "@/lib/game/board";
-import { isValidPath, scoreWord, wordFromPath } from "@/lib/game/validator";
+import { scoreWord } from "@/lib/game/validator";
 import { loadLocalDictionary } from "@/lib/dict/localDict";
 import { useRoomChannel, type VerifiedWord } from "@/lib/realtime/useRoomChannel";
 import { usePlayer } from "@/lib/player/usePlayer";
 import type { WordEntry } from "@/lib/game/types";
+
+function canBuildWordFromBoard(board: string, word: string): boolean {
+  const counts = new Map<string, number>();
+  for (const ch of board.toUpperCase()) {
+    counts.set(ch, (counts.get(ch) ?? 0) + 1);
+  }
+
+  for (const ch of word.toUpperCase()) {
+    const remaining = counts.get(ch) ?? 0;
+    if (remaining <= 0) return false;
+    counts.set(ch, remaining - 1);
+  }
+
+  return true;
+}
 
 function RoomContent() {
   const params = useParams<{ code: string }>();
@@ -26,6 +41,7 @@ function RoomContent() {
   const [now, setNow] = useState(() => Date.now());
   const [copied, setCopied] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [status, setStatus] = useState<string>("Loading dictionary...");
 
   const submittedForSeedRef = useRef<string | null>(null);
   const prevPhaseRef = useRef<string>("waiting");
@@ -38,7 +54,22 @@ function RoomContent() {
   const myScore = found.reduce((sum, w) => sum + w.points, 0);
 
   useEffect(() => {
-    loadLocalDictionary().then(setDict);
+    let active = true;
+    loadLocalDictionary()
+      .then((words) => {
+        if (!active) return;
+        setDict(words);
+        setStatus("Ready");
+      })
+      .catch(() => {
+        if (!active) return;
+        setDict(null);
+        setStatus("Dictionary unavailable");
+      });
+
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -66,6 +97,7 @@ function RoomContent() {
       setVerifiedWords(null);
       setSubmitting(false);
       submittedForSeedRef.current = null;
+      setStatus("New round ready");
     }
 
     prevSeedRef.current = room.seed;
@@ -128,19 +160,37 @@ function RoomContent() {
     }
   }, [room.phase, room.seed, submitRound]);
 
-  const handleSubmitPath = (path: number[]) => {
-    if (room.phase !== "playing" || !dict) return;
-    if (!isValidPath(path)) return;
+  const handleSubmitWord = useCallback(
+    (rawWord: string) => {
+      if (room.phase !== "playing" || !dict) return;
 
-    const word = wordFromPath(board, path);
-    if (found.some((w) => w.word === word)) return;
-    if (!dict.has(word)) return;
+      const word = rawWord.trim().toUpperCase();
+      if (word.length < 3 || !/^[A-Z]+$/.test(word)) {
+        setStatus("Min. 3 letters");
+        return;
+      }
+      if (!canBuildWordFromBoard(board, word)) {
+        setStatus(`${word} cannot be built from board`);
+        return;
+      }
+      if (found.some((w) => w.word === word)) {
+        setStatus(`${word} already found`);
+        return;
+      }
+      if (!dict.has(word)) {
+        setStatus(`${word} not in dictionary`);
+        return;
+      }
 
-    const next = [{ word, points: scoreWord(word.length) }, ...found];
-    const nextScore = next.reduce((sum, w) => sum + w.points, 0);
-    setFound(next);
-    sendScoreUpdate(nextScore, next.length, false);
-  };
+      const points = scoreWord(word.length);
+      const next = [{ word, points }, ...found];
+      const nextScore = next.reduce((sum, w) => sum + w.points, 0);
+      setFound(next);
+      setStatus(`+${points} for ${word}`);
+      sendScoreUpdate(nextScore, next.length, false);
+    },
+    [room.phase, dict, board, found, sendScoreUpdate]
+  );
 
   const copyInvite = async () => {
     const url = new URL(window.location.href);
@@ -166,7 +216,7 @@ function RoomContent() {
   const myWordsList = verifiedWords ?? found;
 
   return (
-    <main className="mx-auto max-w-md px-4 py-6 space-y-5">
+    <main className="mx-auto max-w-md min-h-dvh px-3.5 sm:px-4 py-5 sm:py-6 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-4 sm:space-y-5">
       <div className="flex items-center justify-between">
         <Link
           href="/"
@@ -214,14 +264,14 @@ function RoomContent() {
       </section>
 
       <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-sm">
-        <span className="text-[var(--text-muted)]">
+        <span className="text-[var(--text-muted)] truncate">
           {room.phase === "waiting" &&
             (opponent ? "Opponent joined — ready to start" : "Waiting to start")}
           {room.phase === "countdown" && `Starting in ${countdownSec}s`}
-          {room.phase === "playing" && "Round in progress"}
+          {room.phase === "playing" && status}
           {room.phase === "finished" && (submitting ? "Verifying words..." : "Round finished")}
         </span>
-        <span className="font-mono font-bold text-[var(--accent-bright)]">
+        <span className="font-mono font-bold text-[var(--accent-bright)] shrink-0 ml-2">
           {Math.floor(timeLeftSec / 60)}:{String(timeLeftSec % 60).padStart(2, "0")}
         </span>
       </div>
@@ -237,7 +287,12 @@ function RoomContent() {
         </button>
       )}
 
-      <BoardGrid board={board} disabled={!canPlay} onSubmitPath={handleSubmitPath} />
+      <BoardGrid
+        board={board}
+        disabled={!canPlay}
+        onSubmitPath={() => {}}
+        onSubmitWord={handleSubmitWord}
+      />
 
       {room.phase === "finished" && (
         <section className="p-4 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-accent)] space-y-3">

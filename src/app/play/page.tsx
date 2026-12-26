@@ -3,16 +3,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { BoardGrid } from "@/components/game/BoardGrid";
+import { loadLocalDictionary } from "@/lib/dict/localDict";
 import { generateBoard, makeRoomCode } from "@/lib/game/board";
-import { isValidPath, scoreWord, wordFromPath } from "@/lib/game/validator";
+import type { WordEntry } from "@/lib/game/types";
+import { scoreWord } from "@/lib/game/validator";
 import { usePlayer } from "@/lib/player/usePlayer";
 
 const ROUND_SECONDS = 90;
 const INITIAL_SEED = "SOLO01";
 
-interface FoundWord {
-  word: string;
-  points: number;
+function canBuildWordFromBoard(board: string, word: string): boolean {
+  const counts = new Map<string, number>();
+  for (const ch of board.toUpperCase()) {
+    counts.set(ch, (counts.get(ch) ?? 0) + 1);
+  }
+
+  for (const ch of word.toUpperCase()) {
+    const remaining = counts.get(ch) ?? 0;
+    if (remaining <= 0) return false;
+    counts.set(ch, remaining - 1);
+  }
+
+  return true;
 }
 
 export default function PlayPage() {
@@ -22,13 +34,14 @@ export default function PlayPage() {
   const [seed, setSeed] = useState<string>(INITIAL_SEED);
   const [phase, setPhase] = useState<"ready" | "playing" | "finished">("ready");
   const [secondsLeft, setSecondsLeft] = useState(ROUND_SECONDS);
-  const [found, setFound] = useState<FoundWord[]>([]);
-  const [status, setStatus] = useState<string>("Swipe across adjacent tiles (3+ letters).");
+  const [found, setFound] = useState<WordEntry[]>([]);
+  const [status, setStatus] = useState<string>("Loading /dicts/en.txt...");
   const [dictionary, setDictionary] = useState<Set<string> | null>(null);
+  const [dictError, setDictError] = useState<string | null>(null);
 
   const savedForSeedRef = useRef<string | null>(null);
 
-  const board = useMemo(() => generateBoard(seed), [seed]);
+  const board = useMemo(() => generateBoard(seed, "en"), [seed]);
 
   useEffect(() => {
     setSeed(makeRoomCode(5));
@@ -42,20 +55,21 @@ export default function PlayPage() {
 
   useEffect(() => {
     let active = true;
-    fetch("/dictionary.txt")
-      .then((r) => (r.ok ? r.text() : ""))
-      .then((text) => {
-        if (!active || !text) return;
-        const words = new Set(
-          text
-            .split(/\r?\n/)
-            .map((w) => w.trim().toUpperCase())
-            .filter((w) => w.length >= 3)
-        );
+
+    loadLocalDictionary()
+      .then((words) => {
+        if (!active) return;
         setDictionary(words);
+        setDictError(null);
+        setStatus("Type or tap words (3+ letters) and hit Send.");
       })
-      .catch(() => {
-        // fallback if dictionary file is unavailable
+      .catch((err: unknown) => {
+        if (!active) return;
+        setDictionary(null);
+        setDictError(
+          err instanceof Error ? err.message : "Failed to load /dicts/en.txt"
+        );
+        setStatus("Dictionary unavailable.");
       });
 
     return () => {
@@ -99,9 +113,13 @@ export default function PlayPage() {
       setFound([]);
       setSecondsLeft(ROUND_SECONDS);
       setPhase("playing");
-      setStatus("Go! Swipe words before the timer hits 0.");
+      setStatus(
+        dictionary
+          ? "Go! Type or tap words before the timer hits 0."
+          : "Waiting for /dicts/en.txt to load..."
+      );
     },
-    [hasNickname]
+    [dictionary, hasNickname]
   );
 
   const newBoard = useCallback(() => {
@@ -115,17 +133,22 @@ export default function PlayPage() {
     setStatus("New board ready. Hit Start Round.");
   }, [hasNickname]);
 
-  const handleSubmitPath = useCallback(
-    (path: number[]) => {
+  const handleSubmitWord = useCallback(
+    (rawWord: string) => {
       if (phase !== "playing") return;
-      if (!isValidPath(path)) {
-        setStatus("Invalid swipe path.");
+      if (!dictionary || dictionary.size === 0) {
+        setStatus("Dictionary still loading — word not submitted.");
         return;
       }
 
-      const word = wordFromPath(board, path);
-      if (word.length < 3) {
+      const word = rawWord.trim().toUpperCase();
+      if (word.length < 3 || !/^[A-Z]+$/.test(word)) {
         setStatus("Words need at least 3 letters.");
+        return;
+      }
+
+      if (!canBuildWordFromBoard(board, word)) {
+        setStatus(`${word} cannot be built from this board.`);
         return;
       }
 
@@ -134,8 +157,8 @@ export default function PlayPage() {
         return;
       }
 
-      if (dictionary && dictionary.size > 0 && !dictionary.has(word)) {
-        setStatus(`${word} is not in the dictionary.`);
+      if (!dictionary.has(word)) {
+        setStatus(`${word} is not in /dicts/en.txt.`);
         return;
       }
 
@@ -155,7 +178,7 @@ export default function PlayPage() {
 
   if (hydrated && !hasNickname) {
     return (
-      <main className="mx-auto max-w-md px-4 py-14 space-y-6">
+      <main className="mx-auto w-full max-w-md min-h-dvh px-4 py-14 pb-[max(3.5rem,env(safe-area-inset-bottom))] space-y-6">
         <div className="p-6 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-4">
           <div className="space-y-1">
             <h1 className="text-2xl font-extrabold text-[var(--text-main)]">
@@ -196,53 +219,71 @@ export default function PlayPage() {
   }
 
   return (
-    <main className="mx-auto max-w-lg px-4 py-8 space-y-5">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-extrabold text-[var(--text-main)]">Solo Practice</h1>
-          <p className="text-xs text-[var(--text-muted)] font-mono">
+    <main className="mx-auto w-full max-w-lg min-h-dvh px-3.5 sm:px-4 py-5 sm:py-8 pb-[max(2rem,env(safe-area-inset-bottom))] space-y-4 sm:space-y-5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-extrabold text-[var(--text-main)] truncate">
+            Solo Practice
+          </h1>
+          <p className="text-xs text-[var(--text-muted)] font-mono truncate">
             Seed {seed} · {playerName || "Player"}
+            {dictionary ? ` · ${dictionary.size.toLocaleString()} words` : ""}
           </p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex gap-2 shrink-0">
           <Link
             href="/leaderboard"
-            className="px-3.5 py-2 rounded-xl text-xs font-medium bg-[var(--bg-surface)] text-[var(--text-main)] border border-[var(--border-subtle)] hover:border-[var(--border-accent)] transition"
+            className="px-3 py-2 rounded-xl text-xs font-medium bg-[var(--bg-surface)] text-[var(--text-main)] border border-[var(--border-subtle)] hover:border-[var(--border-accent)] transition"
           >
             Leaderboard
           </Link>
           <Link
             href="/"
-            className="px-3.5 py-2 rounded-xl text-xs font-medium bg-[var(--bg-surface)] text-[var(--text-main)] border border-[var(--border-subtle)] hover:border-[var(--border-accent)] transition"
+            className="px-3 py-2 rounded-xl text-xs font-medium bg-[var(--bg-surface)] text-[var(--text-main)] border border-[var(--border-subtle)] hover:border-[var(--border-accent)] transition"
           >
             ← Home
           </Link>
         </div>
       </div>
 
-      <div className="grid grid-cols-3 gap-3">
+      {dictError && (
+        <div className="px-3.5 py-2.5 rounded-xl text-xs bg-amber-500/10 border border-amber-500/40 text-amber-300">
+          {dictError}
+        </div>
+      )}
+
+      <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
         <div className="p-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-center">
           <div className="text-[11px] uppercase text-[var(--text-muted)]">Score</div>
-          <div className="text-xl font-extrabold text-[var(--accent-bright)]">{totalScore}</div>
+          <div className="text-xl font-extrabold text-[var(--accent-bright)]">
+            {totalScore}
+          </div>
         </div>
         <div className="p-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-center">
           <div className="text-[11px] uppercase text-[var(--text-muted)]">Words</div>
-          <div className="text-xl font-extrabold text-[var(--text-main)]">{found.length}</div>
+          <div className="text-xl font-extrabold text-[var(--text-main)]">
+            {found.length}
+          </div>
         </div>
         <div className="p-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-center">
           <div className="text-[11px] uppercase text-[var(--text-muted)]">Time</div>
-          <div className="text-xl font-extrabold text-[var(--text-main)]">{secondsLeft}s</div>
+          <div className="text-xl font-extrabold text-[var(--text-main)]">
+            {secondsLeft}s
+          </div>
         </div>
       </div>
 
       <BoardGrid
         board={board}
-        disabled={phase !== "playing"}
-        onSubmitPath={handleSubmitPath}
+        disabled={phase !== "playing" || !dictionary}
+        onSubmitPath={() => {}}
+        onSubmitWord={handleSubmitWord}
       />
 
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-xs text-[var(--text-muted)] truncate">{status}</p>
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <p className="text-xs text-[var(--text-muted)] min-w-0 flex-1 truncate">
+          {status}
+        </p>
         <div className="flex gap-2 shrink-0">
           <button
             type="button"
@@ -254,7 +295,8 @@ export default function PlayPage() {
           <button
             type="button"
             onClick={() => startRound()}
-            className="px-4 py-2 rounded-xl text-xs font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white transition cursor-pointer"
+            disabled={!dictionary}
+            className="px-4 py-2 rounded-xl text-xs font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white transition cursor-pointer disabled:opacity-45"
           >
             {phase === "playing" ? "Restart" : "Start Round"}
           </button>

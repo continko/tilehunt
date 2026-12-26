@@ -12,42 +12,19 @@ const SubmitSchema = z.object({
   words: z.array(z.string().min(3).max(16)).max(300),
 });
 
-function canFormWordOnBoard(board: string, word: string, size = 4): boolean {
-  const target = word.toUpperCase();
-  const used = new Uint8Array(size * size);
-
-  function dfs(idx: number, pos: number): boolean {
-    if (pos === target.length) return true;
-    const r = Math.floor(idx / size);
-    const c = idx % size;
-
-    for (let dr = -1; dr <= 1; dr++) {
-      for (let dc = -1; dc <= 1; dc++) {
-        if (dr === 0 && dc === 0) continue;
-        const nr = r + dr;
-        const nc = c + dc;
-        if (nr < 0 || nr >= size || nc < 0 || nc >= size) continue;
-
-        const nIdx = nr * size + nc;
-        if (used[nIdx]) continue;
-        if (board[nIdx] !== target[pos]) continue;
-
-        used[nIdx] = 1;
-        if (dfs(nIdx, pos + 1)) return true;
-        used[nIdx] = 0;
-      }
-    }
-    return false;
+function canBuildWordFromBoard(board: string, word: string): boolean {
+  const counts = new Map<string, number>();
+  for (const ch of board.toUpperCase()) {
+    counts.set(ch, (counts.get(ch) ?? 0) + 1);
   }
 
-  for (let i = 0; i < board.length; i++) {
-    if (board[i] === target[0]) {
-      used[i] = 1;
-      if (dfs(i, 1)) return true;
-      used[i] = 0;
-    }
+  for (const ch of word.toUpperCase()) {
+    const remaining = counts.get(ch) ?? 0;
+    if (remaining <= 0) return false;
+    counts.set(ch, remaining - 1);
   }
-  return false;
+
+  return true;
 }
 
 export async function POST(
@@ -64,7 +41,17 @@ export async function POST(
 
   const { seed, playerId, playerName, words } = parsed.data;
   const board = generateBoard(seed, "en");
-  const dict = await getServerDictionary();
+
+  let dict: Set<string>;
+  try {
+    dict = await getServerDictionary();
+  } catch (err) {
+    console.error("Failed to load server dictionary:", err);
+    return NextResponse.json(
+      { error: "Dictionary unavailable" },
+      { status: 500 }
+    );
+  }
 
   const unique = Array.from(new Set(words.map((w) => w.trim().toUpperCase())));
   const validWords: { word: string; points: number }[] = [];
@@ -72,7 +59,7 @@ export async function POST(
   for (const word of unique) {
     if (word.length < 3 || !/^[A-Z]+$/.test(word)) continue;
     if (!dict.has(word)) continue;
-    if (!canFormWordOnBoard(board, word)) continue;
+    if (!canBuildWordFromBoard(board, word)) continue;
     validWords.push({ word, points: scoreWord(word.length) });
   }
 

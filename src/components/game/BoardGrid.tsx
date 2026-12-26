@@ -1,244 +1,178 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isAdjacent } from "@/lib/game/validator";
 
 interface BoardGridProps {
   board: string;
   disabled?: boolean;
   onSubmitPath: (path: number[]) => void;
+  onSubmitWord?: (word: string) => void;
 }
 
 const SIZE = 4;
 
-interface Point {
-  x: number;
-  y: number;
+function findLetterIndices(board: string, word: string): number[] | null {
+  const letters = board.slice(0, SIZE * SIZE).toUpperCase().split("");
+  const used = new Array<boolean>(letters.length).fill(false);
+  const indices: number[] = [];
+
+  for (const ch of word.toUpperCase()) {
+    const foundIdx = letters.findIndex((tile, idx) => tile === ch && !used[idx]);
+    if (foundIdx === -1) return null;
+    used[foundIdx] = true;
+    indices.push(foundIdx);
+  }
+
+  return indices;
 }
 
-export function BoardGrid({ board, disabled = false, onSubmitPath }: BoardGridProps) {
-  const gridRef = useRef<HTMLDivElement | null>(null);
-  const tileRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const pathRef = useRef<number[]>([]);
-  const draggingRef = useRef(false);
-  const disabledRef = useRef(disabled);
-  const onSubmitPathRef = useRef(onSubmitPath);
-
-  const [path, setPath] = useState<number[]>([]);
-  const [dragging, setDragging] = useState(false);
-  const [lineCoords, setLineCoords] = useState<Point[]>([]);
-
-  useEffect(() => {
-    disabledRef.current = disabled;
-  }, [disabled]);
-
-  useEffect(() => {
-    onSubmitPathRef.current = onSubmitPath;
-  }, [onSubmitPath]);
+export function BoardGrid({
+  board,
+  disabled = false,
+  onSubmitPath,
+  onSubmitWord,
+}: BoardGridProps) {
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const [typed, setTyped] = useState("");
+  const [feedback, setFeedback] = useState<string | null>(null);
 
   const tiles = useMemo(() => board.slice(0, SIZE * SIZE).split(""), [board]);
 
-  const syncLineCoords = useCallback((currentPath: number[]) => {
-    const gridEl = gridRef.current;
-    if (!gridEl || currentPath.length < 2) {
-      setLineCoords([]);
+  const matchedIndices = useMemo(() => {
+    if (!typed) return [];
+    return findLetterIndices(board, typed) ?? [];
+  }, [board, typed]);
+
+  const canBuildWord = typed.length > 0 && matchedIndices.length === typed.length;
+
+  useEffect(() => {
+    if (disabled) {
+      setTyped("");
+      setFeedback(null);
+    }
+  }, [disabled]);
+
+  const submitCurrentWord = useCallback(() => {
+    if (disabled) return;
+    const clean = typed.trim().toUpperCase();
+    if (clean.length < 3) {
+      setFeedback("Min. 3 letters");
       return;
     }
 
-    const gridRect = gridEl.getBoundingClientRect();
-    const pts: Point[] = [];
-
-    for (const idx of currentPath) {
-      const tileEl = tileRefs.current[idx];
-      if (!tileEl) continue;
-      const r = tileEl.getBoundingClientRect();
-      pts.push({
-        x: r.left - gridRect.left + r.width / 2,
-        y: r.top - gridRect.top + r.height / 2,
-      });
+    const indices = findLetterIndices(board, clean);
+    if (!indices) {
+      setFeedback("Not enough matching letters on board");
+      return;
     }
 
-    setLineCoords(pts);
-  }, []);
+    setFeedback(null);
+    setTyped("");
 
-  const hitTestTile = useCallback((clientX: number, clientY: number): number | null => {
-    // 1. Priamy zásah do dlaždice
-    for (let i = 0; i < SIZE * SIZE; i += 1) {
-      const el = tileRefs.current[i];
-      if (!el) continue;
-      const r = el.getBoundingClientRect();
-      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
-        return i;
-      }
+    if (onSubmitWord) {
+      onSubmitWord(clean);
+    } else {
+      onSubmitPath(indices);
     }
+  }, [board, disabled, onSubmitPath, onSubmitWord, typed]);
 
-    // 2. Šikmé ťahanie cez gap: najlepší stred dlaždice v rozumnom dosahu
-    let bestIdx: number | null = null;
-    let bestDistSq = Infinity;
-
-    for (let i = 0; i < SIZE * SIZE; i += 1) {
-      const el = tileRefs.current[i];
-      if (!el) continue;
-      const r = el.getBoundingClientRect();
-      const cx = r.left + r.width / 2;
-      const cy = r.top + r.height / 2;
-      const dx = clientX - cx;
-      const dy = clientY - cy;
-      const distSq = dx * dx + dy * dy;
-
-      const maxRadius = Math.max(r.width, r.height) * 0.72;
-      if (distSq <= maxRadius * maxRadius && distSq < bestDistSq) {
-        bestDistSq = distSq;
-        bestIdx = i;
-      }
-    }
-
-    return bestIdx;
-  }, []);
-
-  const stepToIndex = useCallback(
-    (idx: number | null) => {
-      if (idx === null || !draggingRef.current || disabledRef.current) return;
-
-      const prev = pathRef.current;
-      if (prev.length === 0) {
-        pathRef.current = [idx];
-        setPath([idx]);
-        syncLineCoords([idx]);
-        return;
-      }
-
-      const last = prev[prev.length - 1];
-      if (idx === last) return;
-
-      // Backtrack na predchádzajúcu dlaždicu
-      if (prev.length >= 2 && prev[prev.length - 2] === idx) {
-        const next = prev.slice(0, -1);
-        pathRef.current = next;
-        setPath(next);
-        syncLineCoords(next);
-        return;
-      }
-
-      // Šikmé aj rovné susedstvo (8 smerov)
-      if (!prev.includes(idx) && isAdjacent(last, idx, SIZE)) {
-        const next = [...prev, idx];
-        pathRef.current = next;
-        setPath(next);
-        syncLineCoords(next);
-      }
-    },
-    [syncLineCoords]
-  );
-
-  const finishDrag = useCallback(() => {
-    if (!draggingRef.current) return;
-    draggingRef.current = false;
-    setDragging(false);
-
-    const finalPath = pathRef.current;
-    pathRef.current = [];
-    setPath([]);
-    setLineCoords([]);
-
-    if (finalPath.length >= 3) {
-      onSubmitPathRef.current(finalPath);
-    }
-  }, []);
-
-  useEffect(() => {
-    const onPointerMove = (e: PointerEvent) => {
-      if (!draggingRef.current || disabledRef.current) return;
-      stepToIndex(hitTestTile(e.clientX, e.clientY));
-    };
-
-    const onPointerUp = () => {
-      finishDrag();
-    };
-
-    window.addEventListener("pointermove", onPointerMove, { passive: true });
-    window.addEventListener("pointerup", onPointerUp);
-    window.addEventListener("pointercancel", onPointerUp);
-
-    return () => {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
-      window.removeEventListener("pointercancel", onPointerUp);
-    };
-  }, [finishDrag, hitTestTile, stepToIndex]);
-
-  const handleTilePointerDown = (idx: number, e: React.PointerEvent<HTMLButtonElement>) => {
-    if (disabledRef.current) return;
-    if (e.button !== 0 && e.pointerType === "mouse") return;
-
-    draggingRef.current = true;
-    setDragging(true);
-    pathRef.current = [idx];
-    setPath([idx]);
-    syncLineCoords([idx]);
+  const handleTileClick = (letter: string) => {
+    if (disabled) return;
+    setFeedback(null);
+    setTyped((prev) => (prev.length >= 16 ? prev : prev + letter));
+    inputRef.current?.focus();
   };
 
-  const activeWord = path.map((i) => tiles[i] ?? "").join("");
-
-  const gridSize = useMemo(() => {
-    const el = gridRef.current;
-    if (!el) return { width: 0, height: 0 };
-    return { width: el.clientWidth, height: el.clientHeight };
-  }, [lineCoords.length]);
-
-  const polylinePoints = lineCoords.map((p) => `${p.x},${p.y}`).join(" ");
-
   return (
-    <div className="space-y-3 select-none">
-      <div className="h-9 flex items-center justify-center rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] font-mono text-base font-bold tracking-widest text-[var(--accent-bright)]">
-        {activeWord || "SWIPE A WORD"}
+    <div className="space-y-3">
+      <div className="flex items-center gap-2">
+        <input
+          ref={inputRef}
+          type="text"
+          value={typed}
+          disabled={disabled}
+          autoCapitalize="characters"
+          autoCorrect="off"
+          autoComplete="off"
+          spellCheck={false}
+          enterKeyHint="send"
+          placeholder={disabled ? "WAIT FOR ROUND" : "TYPE A WORD..."}
+          onChange={(e) => {
+            setFeedback(null);
+            const cleaned = e.target.value
+              .toUpperCase()
+              .replace(/[^A-Z]/g, "")
+              .slice(0, 16);
+            setTyped(cleaned);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              submitCurrentWord();
+            } else if (e.key === "Escape") {
+              setTyped("");
+              setFeedback(null);
+            }
+          }}
+          className="flex-1 h-11 px-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus:border-[var(--border-accent)] outline-none font-mono text-base font-bold tracking-widest uppercase text-[var(--accent-bright)] placeholder:text-[var(--text-muted)] disabled:opacity-45"
+        />
+        <button
+          type="button"
+          disabled={disabled || typed.length < 3}
+          onClick={submitCurrentWord}
+          className="h-11 px-4 rounded-xl text-sm font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white disabled:opacity-40 transition cursor-pointer"
+        >
+          Send
+        </button>
+        <button
+          type="button"
+          disabled={disabled || typed.length === 0}
+          onClick={() => {
+            setTyped("");
+            setFeedback(null);
+          }}
+          className="h-11 px-3 rounded-xl text-xs font-medium bg-[var(--bg-elevated)] text-[var(--text-main)] border border-[var(--border-subtle)] disabled:opacity-40 transition cursor-pointer"
+        >
+          Clear
+        </button>
       </div>
 
-      <div
-        ref={gridRef}
-        className={`relative grid grid-cols-4 gap-2.5 p-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] touch-none ${
-          dragging ? "cursor-grabbing" : ""
-        }`}
-      >
-        {lineCoords.length > 1 && gridSize.width > 0 && gridSize.height > 0 && (
-          <svg
-            viewBox={`0 0 ${gridSize.width} ${gridSize.height}`}
-            className="pointer-events-none absolute inset-0 z-10 h-full w-full"
-          >
-            <polyline
-              points={polylinePoints}
-              fill="none"
-              stroke="var(--accent-bright)"
-              strokeWidth="5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              opacity="0.8"
-            />
-          </svg>
+      <div className="min-h-5 flex items-center justify-between px-1 text-xs">
+        <span className={feedback ? "text-amber-400" : "text-[var(--text-muted)]"}>
+          {feedback ??
+            (typed.length === 0
+              ? "Type any word buildable from board letters"
+              : canBuildWord
+                ? "Buildable from board letters"
+                : "Missing letters on board")}
+        </span>
+        {typed.length > 0 && (
+          <span className="font-mono text-[var(--accent-bright)]">
+            {typed.length} letters
+          </span>
         )}
+      </div>
 
+      <div className="grid grid-cols-4 gap-2 sm:gap-2.5 p-2.5 sm:p-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
         {tiles.map((letter, idx) => {
-          const order = path.indexOf(idx);
-          const isSelected = order !== -1;
+          const order = matchedIndices.indexOf(idx);
+          const isHighlighted = order !== -1;
 
           return (
             <button
               key={idx}
-              ref={(el) => {
-                tileRefs.current[idx] = el;
-              }}
               type="button"
               disabled={disabled}
-              onPointerDown={(e) => handleTilePointerDown(idx, e)}
-              className={`relative z-20 aspect-square rounded-xl font-extrabold text-2xl flex items-center justify-center border touch-none transition-transform duration-75 cursor-pointer disabled:opacity-45 ${
-                isSelected
-                  ? "bg-[var(--tile-active-bg)] text-white border-[var(--border-accent)] shadow-[0_0_20px_var(--tile-active-glow)] scale-[0.97]"
+              onClick={() => handleTileClick(letter)}
+              className={`relative aspect-square rounded-xl font-extrabold text-xl sm:text-2xl flex items-center justify-center border transition cursor-pointer disabled:opacity-45 ${
+                isHighlighted
+                  ? "bg-[var(--tile-active-bg)] text-white border-[var(--border-accent)] shadow-[0_0_18px_var(--tile-active-glow)]"
                   : "bg-[var(--bg-elevated)] text-[var(--text-main)] border-[var(--border-subtle)] hover:border-[var(--border-accent)]"
               }`}
             >
               {letter}
-              {isSelected && (
-                <span className="absolute top-1.5 right-2 text-[10px] font-mono text-white/80">
+              {isHighlighted && (
+                <span className="absolute top-1 right-1.5 text-[10px] font-mono text-white/85">
                   {order + 1}
                 </span>
               )}
