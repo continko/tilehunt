@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { BoardGrid } from "@/components/game/BoardGrid";
-import { useSoloLeaderboard } from "@/lib/leaderboard/useSoloLeaderboard";
 import { generateBoard, makeRoomCode } from "@/lib/game/board";
 import { isValidPath, scoreWord, wordFromPath } from "@/lib/game/validator";
 import { usePlayer } from "@/lib/player/usePlayer";
@@ -18,7 +17,6 @@ interface FoundWord {
 
 export default function PlayPage() {
   const { playerName, hasNickname, hydrated, updateName } = usePlayer();
-  const { recordRun } = useSoloLeaderboard();
 
   const [nicknameDraft, setNicknameDraft] = useState("");
   const [seed, setSeed] = useState<string>(INITIAL_SEED);
@@ -69,7 +67,7 @@ export default function PlayPage() {
     if (phase !== "playing") return;
     if (secondsLeft <= 0) {
       setPhase("finished");
-      setStatus("Time is up! Final solo score recorded.");
+      setStatus("Time is up!");
       return;
     }
 
@@ -89,14 +87,7 @@ export default function PlayPage() {
     if (phase !== "finished") return;
     if (savedForSeedRef.current === seed) return;
     savedForSeedRef.current = seed;
-
-    recordRun({
-      playerName: playerName || "Player",
-      score: totalScore,
-      words: found.map((item) => item.word),
-      seed,
-    });
-  }, [phase, seed, totalScore, found, playerName, recordRun]);
+  }, [phase, seed]);
 
   const startRound = useCallback(
     (nextSeed?: string) => {
@@ -171,7 +162,7 @@ export default function PlayPage() {
               Set your nickname first
             </h1>
             <p className="text-sm text-[var(--text-muted)]">
-              Enter at least 2 characters to unlock Solo practice and save offline records.
+              Enter at least 2 characters to unlock Solo practice.
             </p>
           </div>
 
