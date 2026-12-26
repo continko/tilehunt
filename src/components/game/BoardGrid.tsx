@@ -33,24 +33,35 @@ export function BoardGrid({
   onSubmitWord,
 }: BoardGridProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [typed, setTyped] = useState("");
+  const [selectedIndices, setSelectedIndices] = useState<number[]>([]);
+  const [typedOverride, setTypedOverride] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
 
-  const tiles = useMemo(() => board.slice(0, SIZE * SIZE).split(""), [board]);
+  const tiles = useMemo(() => board.slice(0, SIZE * SIZE).toUpperCase().split(""), [board]);
 
-  const matchedIndices = useMemo(() => {
-    if (!typed) return [];
-    return findLetterIndices(board, typed) ?? [];
+  const typed = useMemo(() => {
+    if (typedOverride !== null) return typedOverride;
+    return selectedIndices.map((idx) => tiles[idx] ?? "").join("");
+  }, [selectedIndices, tiles, typedOverride]);
+
+  const canBuildWord = useMemo(() => {
+    if (!typed) return false;
+    return findLetterIndices(board, typed) !== null;
   }, [board, typed]);
-
-  const canBuildWord = typed.length > 0 && matchedIndices.length === typed.length;
 
   useEffect(() => {
     if (disabled) {
-      setTyped("");
+      setSelectedIndices([]);
+      setTypedOverride(null);
       setFeedback(null);
     }
   }, [disabled]);
+
+  const clearSelection = useCallback(() => {
+    setSelectedIndices([]);
+    setTypedOverride(null);
+    setFeedback(null);
+  }, []);
 
   const submitCurrentWord = useCallback(() => {
     if (disabled) return;
@@ -60,26 +71,46 @@ export function BoardGrid({
       return;
     }
 
-    const indices = findLetterIndices(board, clean);
+    const indices =
+      selectedIndices.length === clean.length &&
+      selectedIndices.every((idx, i) => tiles[idx] === clean[i])
+        ? selectedIndices
+        : findLetterIndices(board, clean);
+
     if (!indices) {
       setFeedback("Not enough matching letters on board");
       return;
     }
 
     setFeedback(null);
-    setTyped("");
+    setSelectedIndices([]);
+    setTypedOverride(null);
 
     if (onSubmitWord) {
       onSubmitWord(clean);
     } else {
       onSubmitPath(indices);
     }
-  }, [board, disabled, onSubmitPath, onSubmitWord, typed]);
+  }, [board, disabled, onSubmitPath, onSubmitWord, selectedIndices, tiles, typed]);
 
-  const handleTileClick = (letter: string) => {
+  const handleTileClick = (idx: number) => {
     if (disabled) return;
     setFeedback(null);
-    setTyped((prev) => (prev.length >= 16 ? prev : prev + letter));
+
+    setSelectedIndices((prev) => {
+      const base =
+        typedOverride !== null
+          ? findLetterIndices(board, typedOverride) ?? []
+          : prev;
+
+      if (base.includes(idx)) {
+        return base.filter((i) => i !== idx);
+      }
+
+      if (base.length >= 16) return base;
+      return [...base, idx];
+    });
+    setTypedOverride(null);
     inputRef.current?.focus();
   };
 
@@ -103,15 +134,29 @@ export function BoardGrid({
               .toUpperCase()
               .replace(/[^A-Z]/g, "")
               .slice(0, 16);
-            setTyped(cleaned);
+
+            const matched = findLetterIndices(board, cleaned);
+            if (matched) {
+              setSelectedIndices(matched);
+              setTypedOverride(null);
+            } else {
+              setSelectedIndices([]);
+              setTypedOverride(cleaned);
+            }
           }}
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
               submitCurrentWord();
             } else if (e.key === "Escape") {
-              setTyped("");
-              setFeedback(null);
+              clearSelection();
+            } else if (
+              e.key === "Backspace" &&
+              typedOverride === null &&
+              selectedIndices.length > 0
+            ) {
+              e.preventDefault();
+              setSelectedIndices((prev) => prev.slice(0, -1));
             }
           }}
           className="flex-1 h-11 px-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] focus:border-[var(--border-accent)] outline-none font-mono text-base font-bold tracking-widest uppercase text-[var(--accent-bright)] placeholder:text-[var(--text-muted)] disabled:opacity-45"
@@ -127,10 +172,7 @@ export function BoardGrid({
         <button
           type="button"
           disabled={disabled || typed.length === 0}
-          onClick={() => {
-            setTyped("");
-            setFeedback(null);
-          }}
+          onClick={clearSelection}
           className="h-11 px-3 rounded-xl text-xs font-medium bg-[var(--bg-elevated)] text-[var(--text-main)] border border-[var(--border-subtle)] disabled:opacity-40 transition cursor-pointer"
         >
           Clear
@@ -155,7 +197,7 @@ export function BoardGrid({
 
       <div className="grid grid-cols-4 gap-2 sm:gap-2.5 p-2.5 sm:p-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
         {tiles.map((letter, idx) => {
-          const order = matchedIndices.indexOf(idx);
+          const order = selectedIndices.indexOf(idx);
           const isHighlighted = order !== -1;
 
           return (
@@ -163,7 +205,7 @@ export function BoardGrid({
               key={idx}
               type="button"
               disabled={disabled}
-              onClick={() => handleTileClick(letter)}
+              onClick={() => handleTileClick(idx)}
               className={`relative aspect-square rounded-xl font-extrabold text-xl sm:text-2xl flex items-center justify-center border transition cursor-pointer disabled:opacity-45 ${
                 isHighlighted
                   ? "bg-[var(--tile-active-bg)] text-white border-[var(--border-accent)] shadow-[0_0_18px_var(--tile-active-glow)]"
