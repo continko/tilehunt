@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { BoardGrid } from "@/components/game/BoardGrid";
 import { useSoloLeaderboard } from "@/lib/leaderboard/useSoloLeaderboard";
-import { boardFromSeed, makeRoomCode } from "@/lib/game/board";
+import { generateBoard, makeRoomCode } from "@/lib/game/board";
 import { isValidPath, scoreWord, wordFromPath } from "@/lib/game/validator";
 import { usePlayer } from "@/lib/player/usePlayer";
 
@@ -30,7 +30,7 @@ export default function PlayPage() {
 
   const savedForSeedRef = useRef<string | null>(null);
 
-  const board = useMemo(() => boardFromSeed(seed), [seed]);
+  const board = useMemo(() => generateBoard(seed), [seed]);
 
   useEffect(() => {
     setSeed(makeRoomCode(5));
