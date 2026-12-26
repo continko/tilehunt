@@ -30,6 +30,7 @@ interface RoomStatePayload {
 }
 
 export function useRoomChannel(code: string, isHost: boolean, playerName: string) {
+  const normalizedCode = code.trim().toUpperCase();
   const clientIdRef = useRef<string>(
     typeof crypto !== "undefined" ? crypto.randomUUID().slice(0, 8) : "p1"
   );
@@ -38,30 +39,80 @@ export function useRoomChannel(code: string, isHost: boolean, playerName: string
   const [connected, setConnected] = useState(false);
   const [room, setRoom] = useState<RoomStatePayload>({
     phase: "waiting",
-    seed: `room:${code}`,
+    seed: `room:${normalizedCode}`,
     durationSec: 80,
     startsAt: null,
     endsAt: null,
     hostId: isHost ? clientIdRef.current : "",
   });
   const [opponent, setOpponent] = useState<PlayerSnapshot | null>(null);
+
   const roomRef = useRef(room);
   roomRef.current = room;
+
+  const playerNameRef = useRef(playerName);
+  playerNameRef.current = playerName;
+
+  const isHostRef = useRef(isHost);
+  isHostRef.current = isHost;
 
   useEffect(() => {
     const supabase = getSupabaseBrowserClient();
     if (!supabase) return;
 
-    const channel = supabase.channel(`tilehunt:room:${code}`, {
-      config: { broadcast: { self: false } },
+    const myId = clientIdRef.current;
+    const channel = supabase.channel(`tilehunt:room:${normalizedCode}`, {
+      config: {
+        broadcast: { self: false },
+        presence: { key: myId },
+      },
     });
 
+    const syncFromPresence = () => {
+      const state = channel.presenceState<PlayerSnapshot>();
+      const entries = Object.values(state).flat();
+      const other = entries.find((p) => p.clientId && p.clientId !== myId);
+
+      if (!other) {
+        setOpponent(null);
+        return;
+      }
+
+      setOpponent((prev) => ({
+        clientId: other.clientId,
+        name: other.name || prev?.name || "Opponent",
+        score: prev?.clientId === other.clientId ? prev.score : other.score ?? 0,
+        wordsCount: prev?.clientId === other.clientId ? prev.wordsCount : other.wordsCount ?? 0,
+        done: prev?.clientId === other.clientId ? prev.done : other.done ?? false,
+        words: prev?.clientId === other.clientId ? prev.words : other.words,
+      }));
+    };
+
     channel
+      .on("presence", { event: "sync" }, syncFromPresence)
+      .on("presence", { event: "join" }, ({ newPresences }) => {
+        syncFromPresence();
+        const joined = (newPresences as unknown as PlayerSnapshot[])?.[0];
+        if (joined && joined.clientId !== myId && isHostRef.current) {
+          channel.send({
+            type: "broadcast",
+            event: "room_state",
+            payload: roomRef.current,
+          });
+        }
+      })
+      .on("presence", { event: "leave" }, syncFromPresence)
       .on("broadcast", { event: "room_state" }, ({ payload }) => {
-        setRoom(payload as RoomStatePayload);
+        const nextRoom = payload as RoomStatePayload;
+        setRoom(nextRoom);
+        if (nextRoom.phase === "countdown" || nextRoom.phase === "waiting") {
+          setOpponent((prev) =>
+            prev ? { ...prev, score: 0, wordsCount: 0, done: false, words: undefined } : null
+          );
+        }
       })
       .on("broadcast", { event: "request_state" }, () => {
-        if (!isHost) return;
+        if (!isHostRef.current) return;
         channel.send({
           type: "broadcast",
           event: "room_state",
@@ -70,9 +121,16 @@ export function useRoomChannel(code: string, isHost: boolean, playerName: string
       })
       .on("broadcast", { event: "player_hello" }, ({ payload }) => {
         const snap = payload as PlayerSnapshot;
-        if (snap.clientId === clientIdRef.current) return;
-        setOpponent((prev) => ({ ...prev, ...snap }));
-        if (isHost) {
+        if (snap.clientId === myId) return;
+        setOpponent((prev) => ({
+          clientId: snap.clientId,
+          name: snap.name || prev?.name || "Opponent",
+          score: prev?.score ?? snap.score ?? 0,
+          wordsCount: prev?.wordsCount ?? snap.wordsCount ?? 0,
+          done: prev?.done ?? snap.done ?? false,
+          words: prev?.words ?? snap.words,
+        }));
+        if (isHostRef.current) {
           channel.send({
             type: "broadcast",
             event: "room_state",
@@ -82,7 +140,7 @@ export function useRoomChannel(code: string, isHost: boolean, playerName: string
       })
       .on("broadcast", { event: "score_update" }, ({ payload }) => {
         const snap = payload as PlayerSnapshot;
-        if (snap.clientId === clientIdRef.current) return;
+        if (snap.clientId === myId) return;
         setOpponent((prev) => ({
           clientId: snap.clientId,
           name: snap.name || prev?.name || "Opponent",
@@ -94,47 +152,82 @@ export function useRoomChannel(code: string, isHost: boolean, playerName: string
       })
       .on("broadcast", { event: "player_finished" }, ({ payload }) => {
         const snap = payload as PlayerSnapshot;
-        if (snap.clientId === clientIdRef.current) return;
+        if (snap.clientId === myId) return;
         setOpponent(snap);
       })
-      .subscribe((status) => {
+      .subscribe(async (status) => {
         const ok = status === "SUBSCRIBED";
         setConnected(ok);
-        if (ok) {
+        if (!ok) return;
+
+        const helloPayload: PlayerSnapshot = {
+          clientId: myId,
+          name: playerNameRef.current || (isHostRef.current ? "Host" : "Challenger"),
+          score: 0,
+          wordsCount: 0,
+          done: false,
+        };
+
+        await channel.track(helloPayload);
+
+        channel.send({
+          type: "broadcast",
+          event: "player_hello",
+          payload: helloPayload,
+        });
+
+        if (!isHostRef.current) {
           channel.send({
             type: "broadcast",
-            event: "player_hello",
-            payload: {
-              clientId: clientIdRef.current,
-              name: playerName,
-              score: 0,
-              wordsCount: 0,
-              done: false,
-            } satisfies PlayerSnapshot,
+            event: "request_state",
+            payload: {},
           });
-          if (!isHost) {
-            channel.send({
-              type: "broadcast",
-              event: "request_state",
-              payload: {},
-            });
-          }
         }
       });
 
     channelRef.current = channel;
+
+    const retryTimer = window.setInterval(() => {
+      if (channelRef.current !== channel) return;
+      channel.send({
+        type: "broadcast",
+        event: "player_hello",
+        payload: {
+          clientId: myId,
+          name: playerNameRef.current || (isHostRef.current ? "Host" : "Challenger"),
+          score: 0,
+          wordsCount: 0,
+          done: false,
+        } satisfies PlayerSnapshot,
+      });
+    }, 2500);
+
     return () => {
+      window.clearInterval(retryTimer);
+      setConnected(false);
       supabase.removeChannel(channel);
       channelRef.current = null;
     };
-  }, [code, isHost, playerName]);
+  }, [normalizedCode]);
+
+  useEffect(() => {
+    const channel = channelRef.current;
+    if (!channel || !connected) return;
+    void channel.track({
+      clientId: clientIdRef.current,
+      name: playerName || (isHost ? "Host" : "Challenger"),
+      score: 0,
+      wordsCount: 0,
+      done: false,
+    } satisfies PlayerSnapshot);
+  }, [connected, isHost, playerName]);
 
   const startMatch = useCallback(
     (durationSec = 80) => {
       const now = Date.now();
       const next: RoomStatePayload = {
         phase: "countdown",
-        seed: `${code}-${now}`,
+        seed: `${normalizedCode}-${now}`,
         durationSec,
         startsAt: now + 3000,
         endsAt: now + 3000 + durationSec * 1000,
@@ -150,7 +243,7 @@ export function useRoomChannel(code: string, isHost: boolean, playerName: string
         payload: next,
       });
     },
-    [code]
+    [normalizedCode]
   );
 
   const sendScoreUpdate = useCallback(
@@ -160,14 +253,14 @@ export function useRoomChannel(code: string, isHost: boolean, playerName: string
         event: "score_update",
         payload: {
           clientId: clientIdRef.current,
-          name: playerName,
+          name: playerNameRef.current || "Player",
           score,
           wordsCount,
           done,
         } satisfies PlayerSnapshot,
       });
     },
-    [playerName]
+    []
   );
 
   const sendFinished = useCallback(
@@ -177,7 +270,7 @@ export function useRoomChannel(code: string, isHost: boolean, playerName: string
         event: "player_finished",
         payload: {
           clientId: clientIdRef.current,
-          name: playerName,
+          name: playerNameRef.current || "Player",
           score,
           wordsCount,
           done: true,
@@ -185,7 +278,7 @@ export function useRoomChannel(code: string, isHost: boolean, playerName: string
         } satisfies PlayerSnapshot,
       });
     },
-    [playerName]
+    []
   );
 
   return {

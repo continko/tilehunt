@@ -51,7 +51,7 @@ function RoomContent() {
     if (!connected) return;
     const isDone = room.phase === "finished";
     sendScoreUpdate(myScore, found.length, isDone);
-  }, [connected, opponent?.id, room.phase, myScore, found.length, sendScoreUpdate]);
+  }, [connected, opponent?.clientId, room.phase, myScore, found.length, sendScoreUpdate]);
 
   const countdownSec = room.startsAt ? Math.max(0, Math.ceil((room.startsAt - now) / 1000)) : 0;
   const timeLeftSec = room.endsAt ? Math.max(0, Math.ceil((room.endsAt - now) / 1000)) : 0;
