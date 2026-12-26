@@ -1,6 +1,9 @@
 import Link from "next/link";
+import { Suspense } from "react";
 import { connection } from "next/server";
 import { getSupabaseAdmin } from "@/lib/supabase/admin";
+
+export const instant = false;
 
 interface LeaderboardRow {
   id: string;
@@ -11,7 +14,7 @@ interface LeaderboardRow {
   submitted_at: string;
 }
 
-export default async function LeaderboardPage() {
+async function OnlineLeaderboardTable() {
   await connection();
 
   let rows: LeaderboardRow[] = [];
@@ -30,6 +33,47 @@ export default async function LeaderboardPage() {
   }
 
   return (
+    <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden">
+      <table className="w-full text-left text-sm">
+        <thead className="bg-[var(--bg-elevated)] text-[var(--text-muted)] text-xs uppercase">
+          <tr>
+            <th className="px-4 py-3">#</th>
+            <th className="px-4 py-3">Player</th>
+            <th className="px-4 py-3">Score</th>
+            <th className="px-4 py-3">Words</th>
+            <th className="px-4 py-3">Best word</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-[var(--border-subtle)]">
+          {rows.length === 0 ? (
+            <tr>
+              <td colSpan={5} className="px-4 py-8 text-center text-[var(--text-muted)]">
+                No 1v1 matches saved yet. Play a duel to claim the top spot.
+              </td>
+            </tr>
+          ) : (
+            rows.map((row, idx) => (
+              <tr key={row.id} className="hover:bg-[var(--bg-elevated)]/60 transition">
+                <td className="px-4 py-3 font-mono text-[var(--accent-bright)]">{idx + 1}</td>
+                <td className="px-4 py-3 font-semibold text-[var(--text-main)]">
+                  {row.player_name}
+                </td>
+                <td className="px-4 py-3 font-bold text-[var(--accent-bright)]">{row.score}</td>
+                <td className="px-4 py-3 text-[var(--text-muted)]">{row.words_count}</td>
+                <td className="px-4 py-3 font-mono text-xs text-[var(--text-muted)]">
+                  {row.best_word ?? "—"}
+                </td>
+              </tr>
+            ))
+          )}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+export default function LeaderboardPage() {
+  return (
     <main className="mx-auto max-w-2xl px-4 py-10 space-y-6">
       <div className="flex items-center justify-between">
         <div>
@@ -44,42 +88,15 @@ export default async function LeaderboardPage() {
         </Link>
       </div>
 
-      <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] overflow-hidden">
-        <table className="w-full text-left text-sm">
-          <thead className="bg-[var(--bg-elevated)] text-[var(--text-muted)] text-xs uppercase">
-            <tr>
-              <th className="px-4 py-3">#</th>
-              <th className="px-4 py-3">Player</th>
-              <th className="px-4 py-3">Score</th>
-              <th className="px-4 py-3">Words</th>
-              <th className="px-4 py-3">Best word</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-[var(--border-subtle)]">
-            {rows.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="px-4 py-8 text-center text-[var(--text-muted)]">
-                  No 1v1 matches saved yet. Play a duel to claim the top spot.
-                </td>
-              </tr>
-            ) : (
-              rows.map((row, idx) => (
-                <tr key={row.id} className="hover:bg-[var(--bg-elevated)]/60 transition">
-                  <td className="px-4 py-3 font-mono text-[var(--accent-bright)]">{idx + 1}</td>
-                  <td className="px-4 py-3 font-semibold text-[var(--text-main)]">
-                    {row.player_name}
-                  </td>
-                  <td className="px-4 py-3 font-bold text-[var(--accent-bright)]">{row.score}</td>
-                  <td className="px-4 py-3 text-[var(--text-muted)]">{row.words_count}</td>
-                  <td className="px-4 py-3 font-mono text-xs text-[var(--text-muted)]">
-                    {row.best_word ?? "—"}
-                  </td>
-                </tr>
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
+      <Suspense
+        fallback={
+          <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-8 text-center text-sm text-[var(--text-muted)]">
+            Loading leaderboard...
+          </div>
+        }
+      >
+        <OnlineLeaderboardTable />
+      </Suspense>
     </main>
   );
 }
