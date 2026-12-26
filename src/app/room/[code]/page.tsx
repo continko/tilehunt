@@ -14,7 +14,7 @@ import type { WordEntry } from "@/lib/game/types";
 function RoomContent() {
   const params = useParams<{ code: string }>();
   const searchParams = useSearchParams();
-  const code = (params.code ?? "ROOM1").toUpperCase();
+  const code = (params.code ?? "ROOM1").trim().toUpperCase();
   const isHost = searchParams.get("host") === "1";
 
   const { playerId, playerName } = usePlayer();
@@ -26,7 +26,10 @@ function RoomContent() {
   const [now, setNow] = useState(() => Date.now());
   const [copied, setCopied] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+
   const submittedForSeedRef = useRef<string | null>(null);
+  const prevPhaseRef = useRef<string>("waiting");
+  const prevSeedRef = useRef<string>("");
 
   const { connected, room, setRoom, opponent, startMatch, sendScoreUpdate, sendFinished } =
     useRoomChannel(code, isHost, displayName);
@@ -43,15 +46,35 @@ function RoomContent() {
     return () => window.clearInterval(id);
   }, []);
 
+  // Re-announce presence/score when connection or opponent changes so both sides stay in sync
+  useEffect(() => {
+    if (!connected) return;
+    const isDone = room.phase === "finished";
+    sendScoreUpdate(myScore, found.length, isDone);
+  }, [connected, opponent?.id, room.phase, myScore, found.length, sendScoreUpdate]);
+
   const countdownSec = room.startsAt ? Math.max(0, Math.ceil((room.startsAt - now) / 1000)) : 0;
   const timeLeftSec = room.endsAt ? Math.max(0, Math.ceil((room.endsAt - now) / 1000)) : 0;
+
+  // Reset local round state when a new match/seed starts (including rematch)
+  useEffect(() => {
+    const seedChanged = prevSeedRef.current !== "" && prevSeedRef.current !== room.seed;
+    const movedToCountdown = prevPhaseRef.current !== "countdown" && room.phase === "countdown";
+
+    if (seedChanged || movedToCountdown) {
+      setFound([]);
+      setVerifiedWords(null);
+      setSubmitting(false);
+      submittedForSeedRef.current = null;
+    }
+
+    prevSeedRef.current = room.seed;
+    prevPhaseRef.current = room.phase;
+  }, [room.seed, room.phase]);
 
   useEffect(() => {
     if (room.phase === "countdown" && room.startsAt && now >= room.startsAt) {
       setRoom((prev) => ({ ...prev, phase: "playing" }));
-      setFound([]);
-      setVerifiedWords(null);
-      submittedForSeedRef.current = null;
     }
     if (room.phase === "playing" && room.endsAt && now >= room.endsAt) {
       setRoom((prev) => ({ ...prev, phase: "finished" }));
@@ -63,6 +86,9 @@ function RoomContent() {
     submittedForSeedRef.current = room.seed;
     setSubmitting(true);
 
+    const wordsToVerify = found.map((w) => w.word);
+    const fallbackScore = found.reduce((sum, w) => sum + w.points, 0);
+
     try {
       const res = await fetch(`/api/room/${code}/submit`, {
         method: "POST",
@@ -71,7 +97,7 @@ function RoomContent() {
           seed: room.seed,
           playerId: playerId || "anon",
           playerName: displayName,
-          words: found.map((w) => w.word),
+          words: wordsToVerify,
         }),
       });
 
@@ -83,24 +109,24 @@ function RoomContent() {
         };
         setVerifiedWords(data.words);
         sendFinished(data.score, data.wordsCount, data.words);
+        setSubmitting(false);
         return;
       }
     } catch {
       // fallback if API request fails
-    } finally {
-      setSubmitting(false);
     }
 
     const fallbackWords = found.map((w) => ({ word: w.word, points: w.points }));
     setVerifiedWords(fallbackWords);
-    sendFinished(myScore, found.length, fallbackWords);
-  }, [code, displayName, found, myScore, playerId, room.seed, sendFinished]);
+    sendFinished(fallbackScore, found.length, fallbackWords);
+    setSubmitting(false);
+  }, [code, displayName, found, playerId, room.seed, sendFinished]);
 
   useEffect(() => {
-    if (room.phase === "finished") {
+    if (room.phase === "finished" && submittedForSeedRef.current !== room.seed) {
       submitRound();
     }
-  }, [room.phase, submitRound]);
+  }, [room.phase, room.seed, submitRound]);
 
   const handleSubmitPath = (path: number[]) => {
     if (room.phase !== "playing" || !dict) return;
@@ -117,9 +143,19 @@ function RoomContent() {
   };
 
   const copyInvite = async () => {
-    await navigator.clipboard.writeText(window.location.href);
+    const url = new URL(window.location.href);
+    url.searchParams.delete("host");
+    await navigator.clipboard.writeText(url.toString());
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
+  };
+
+  const handleStartOrRematch = () => {
+    setFound([]);
+    setVerifiedWords(null);
+    setSubmitting(false);
+    submittedForSeedRef.current = null;
+    startMatch(80);
   };
 
   const canPlay = room.phase === "playing" && Boolean(dict);
@@ -179,7 +215,8 @@ function RoomContent() {
 
       <div className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-sm">
         <span className="text-[var(--text-muted)]">
-          {room.phase === "waiting" && "Waiting to start"}
+          {room.phase === "waiting" &&
+            (opponent ? "Opponent joined — ready to start" : "Waiting to start")}
           {room.phase === "countdown" && `Starting in ${countdownSec}s`}
           {room.phase === "playing" && "Round in progress"}
           {room.phase === "finished" && (submitting ? "Verifying words..." : "Round finished")}
@@ -192,7 +229,7 @@ function RoomContent() {
       {room.phase === "waiting" && (
         <button
           type="button"
-          onClick={() => startMatch(80)}
+          onClick={handleStartOrRematch}
           disabled={!opponent}
           className="w-full py-3.5 rounded-xl font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white shadow-[0_0_24px_var(--tile-active-glow)] disabled:opacity-45 transition cursor-pointer"
         >
@@ -234,7 +271,7 @@ function RoomContent() {
 
           <button
             type="button"
-            onClick={() => startMatch(80)}
+            onClick={handleStartOrRematch}
             className="w-full py-2.5 rounded-xl text-sm font-semibold bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-white transition cursor-pointer"
           >
             Rematch (new board)

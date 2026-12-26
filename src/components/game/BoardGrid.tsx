@@ -10,21 +10,60 @@ interface BoardGridProps {
 }
 
 const SIZE = 4;
-const HIT_PADDING_RATIO = 0.22; // tolerancia do medzier medzi dlaždicami
+
+interface Point {
+  x: number;
+  y: number;
+}
 
 export function BoardGrid({ board, disabled = false, onSubmitPath }: BoardGridProps) {
+  const gridRef = useRef<HTMLDivElement | null>(null);
   const tileRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const pathRef = useRef<number[]>([]);
   const draggingRef = useRef(false);
+  const disabledRef = useRef(disabled);
+  const onSubmitPathRef = useRef(onSubmitPath);
 
   const [path, setPath] = useState<number[]>([]);
   const [dragging, setDragging] = useState(false);
+  const [lineCoords, setLineCoords] = useState<Point[]>([]);
+
+  useEffect(() => {
+    disabledRef.current = disabled;
+  }, [disabled]);
+
+  useEffect(() => {
+    onSubmitPathRef.current = onSubmitPath;
+  }, [onSubmitPath]);
 
   const tiles = useMemo(() => board.slice(0, SIZE * SIZE).split(""), [board]);
 
+  const syncLineCoords = useCallback((currentPath: number[]) => {
+    const gridEl = gridRef.current;
+    if (!gridEl || currentPath.length < 2) {
+      setLineCoords([]);
+      return;
+    }
+
+    const gridRect = gridEl.getBoundingClientRect();
+    const pts: Point[] = [];
+
+    for (const idx of currentPath) {
+      const tileEl = tileRefs.current[idx];
+      if (!tileEl) continue;
+      const r = tileEl.getBoundingClientRect();
+      pts.push({
+        x: r.left - gridRect.left + r.width / 2,
+        y: r.top - gridRect.top + r.height / 2,
+      });
+    }
+
+    setLineCoords(pts);
+  }, []);
+
   const hitTestTile = useCallback((clientX: number, clientY: number): number | null => {
-    // 1. Najprv presný zásah do samotného tlačidla
-    for (let i = 0; i < tileRefs.current.length; i += 1) {
+    // 1. Priamy zásah do dlaždice
+    for (let i = 0; i < SIZE * SIZE; i += 1) {
       const el = tileRefs.current[i];
       if (!el) continue;
       const r = el.getBoundingClientRect();
@@ -33,65 +72,64 @@ export function BoardGrid({ board, disabled = false, onSubmitPath }: BoardGridPr
       }
     }
 
-    // 2. Fallback pri rýchlom šikmom ťahaní cez medzeru (gap)
+    // 2. Šikmé ťahanie cez gap: najlepší stred dlaždice v rozumnom dosahu
     let bestIdx: number | null = null;
     let bestDistSq = Infinity;
 
-    for (let i = 0; i < tileRefs.current.length; i += 1) {
+    for (let i = 0; i < SIZE * SIZE; i += 1) {
       const el = tileRefs.current[i];
       if (!el) continue;
       const r = el.getBoundingClientRect();
-      const padX = r.width * HIT_PADDING_RATIO;
-      const padY = r.height * HIT_PADDING_RATIO;
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      const dx = clientX - cx;
+      const dy = clientY - cy;
+      const distSq = dx * dx + dy * dy;
 
-      if (
-        clientX >= r.left - padX &&
-        clientX <= r.right + padX &&
-        clientY >= r.top - padY &&
-        clientY <= r.bottom + padY
-      ) {
-        const cx = r.left + r.width / 2;
-        const cy = r.top + r.height / 2;
-        const dx = clientX - cx;
-        const dy = clientY - cy;
-        const distSq = dx * dx + dy * dy;
-        if (distSq < bestDistSq) {
-          bestDistSq = distSq;
-          bestIdx = i;
-        }
+      const maxRadius = Math.max(r.width, r.height) * 0.72;
+      if (distSq <= maxRadius * maxRadius && distSq < bestDistSq) {
+        bestDistSq = distSq;
+        bestIdx = i;
       }
     }
 
     return bestIdx;
   }, []);
 
-  const stepToIndex = useCallback((idx: number | null) => {
-    if (idx === null || !draggingRef.current) return;
+  const stepToIndex = useCallback(
+    (idx: number | null) => {
+      if (idx === null || !draggingRef.current || disabledRef.current) return;
 
-    const prev = pathRef.current;
-    if (prev.length === 0) {
-      pathRef.current = [idx];
-      setPath([idx]);
-      return;
-    }
+      const prev = pathRef.current;
+      if (prev.length === 0) {
+        pathRef.current = [idx];
+        setPath([idx]);
+        syncLineCoords([idx]);
+        return;
+      }
 
-    const last = prev[prev.length - 1];
-    if (idx === last) return;
+      const last = prev[prev.length - 1];
+      if (idx === last) return;
 
-    // krok späť na predchádzajúcu dlaždicu
-    if (prev.length >= 2 && prev[prev.length - 2] === idx) {
-      const next = prev.slice(0, -1);
-      pathRef.current = next;
-      setPath(next);
-      return;
-    }
+      // Backtrack na predchádzajúcu dlaždicu
+      if (prev.length >= 2 && prev[prev.length - 2] === idx) {
+        const next = prev.slice(0, -1);
+        pathRef.current = next;
+        setPath(next);
+        syncLineCoords(next);
+        return;
+      }
 
-    if (!prev.includes(idx) && isAdjacent(last, idx, SIZE)) {
-      const next = [...prev, idx];
-      pathRef.current = next;
-      setPath(next);
-    }
-  }, []);
+      // Šikmé aj rovné susedstvo (8 smerov)
+      if (!prev.includes(idx) && isAdjacent(last, idx, SIZE)) {
+        const next = [...prev, idx];
+        pathRef.current = next;
+        setPath(next);
+        syncLineCoords(next);
+      }
+    },
+    [syncLineCoords]
+  );
 
   const finishDrag = useCallback(() => {
     if (!draggingRef.current) return;
@@ -101,53 +139,54 @@ export function BoardGrid({ board, disabled = false, onSubmitPath }: BoardGridPr
     const finalPath = pathRef.current;
     pathRef.current = [];
     setPath([]);
+    setLineCoords([]);
 
     if (finalPath.length >= 3) {
-      onSubmitPath(finalPath);
+      onSubmitPathRef.current(finalPath);
     }
-  }, [onSubmitPath]);
+  }, []);
 
   useEffect(() => {
-    const onWindowPointerMove = (e: PointerEvent) => {
-      if (!draggingRef.current || disabled) return;
+    const onPointerMove = (e: PointerEvent) => {
+      if (!draggingRef.current || disabledRef.current) return;
       stepToIndex(hitTestTile(e.clientX, e.clientY));
     };
 
-    const onWindowPointerUp = () => {
+    const onPointerUp = () => {
       finishDrag();
     };
 
-    window.addEventListener("pointermove", onWindowPointerMove, { passive: true });
-    window.addEventListener("pointerup", onWindowPointerUp);
-    window.addEventListener("pointercancel", onWindowPointerUp);
+    window.addEventListener("pointermove", onPointerMove, { passive: true });
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerUp);
 
     return () => {
-      window.removeEventListener("pointermove", onWindowPointerMove);
-      window.removeEventListener("pointerup", onWindowPointerUp);
-      window.removeEventListener("pointercancel", onWindowPointerUp);
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerUp);
     };
-  }, [disabled, finishDrag, hitTestTile, stepToIndex]);
+  }, [finishDrag, hitTestTile, stepToIndex]);
 
-  const handlePointerDown = (idx: number, e: React.PointerEvent<HTMLButtonElement>) => {
-    if (disabled) return;
-    e.preventDefault();
+  const handleTilePointerDown = (idx: number, e: React.PointerEvent<HTMLButtonElement>) => {
+    if (disabledRef.current) return;
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+
     draggingRef.current = true;
     setDragging(true);
     pathRef.current = [idx];
     setPath([idx]);
+    syncLineCoords([idx]);
   };
 
   const activeWord = path.map((i) => tiles[i] ?? "").join("");
 
-  const svgPoints = path
-    .map((idx) => {
-      const r = Math.floor(idx / SIZE);
-      const c = idx % SIZE;
-      const x = ((c + 0.5) / SIZE) * 100;
-      const y = ((r + 0.5) / SIZE) * 100;
-      return `${x},${y}`;
-    })
-    .join(" ");
+  const gridSize = useMemo(() => {
+    const el = gridRef.current;
+    if (!el) return { width: 0, height: 0 };
+    return { width: el.clientWidth, height: el.clientHeight };
+  }, [lineCoords.length]);
+
+  const polylinePoints = lineCoords.map((p) => `${p.x},${p.y}`).join(" ");
 
   return (
     <div className="space-y-3 select-none">
@@ -156,23 +195,24 @@ export function BoardGrid({ board, disabled = false, onSubmitPath }: BoardGridPr
       </div>
 
       <div
+        ref={gridRef}
         className={`relative grid grid-cols-4 gap-2.5 p-3 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] touch-none ${
           dragging ? "cursor-grabbing" : ""
         }`}
       >
-        {path.length > 1 && (
+        {lineCoords.length > 1 && gridSize.width > 0 && gridSize.height > 0 && (
           <svg
-            viewBox="0 0 100 100"
-            className="pointer-events-none absolute inset-3 z-10 h-[calc(100%-1.5rem)] w-[calc(100%-1.5rem)]"
+            viewBox={`0 0 ${gridSize.width} ${gridSize.height}`}
+            className="pointer-events-none absolute inset-0 z-10 h-full w-full"
           >
             <polyline
-              points={svgPoints}
+              points={polylinePoints}
               fill="none"
               stroke="var(--accent-bright)"
-              strokeWidth="3.2"
+              strokeWidth="5"
               strokeLinecap="round"
               strokeLinejoin="round"
-              opacity="0.85"
+              opacity="0.8"
             />
           </svg>
         )}
@@ -189,8 +229,8 @@ export function BoardGrid({ board, disabled = false, onSubmitPath }: BoardGridPr
               }}
               type="button"
               disabled={disabled}
-              onPointerDown={(e) => handlePointerDown(idx, e)}
-              className={`relative z-20 aspect-square rounded-xl font-extrabold text-2xl flex items-center justify-center border transition-transform duration-75 cursor-pointer disabled:opacity-45 ${
+              onPointerDown={(e) => handleTilePointerDown(idx, e)}
+              className={`relative z-20 aspect-square rounded-xl font-extrabold text-2xl flex items-center justify-center border touch-none transition-transform duration-75 cursor-pointer disabled:opacity-45 ${
                 isSelected
                   ? "bg-[var(--tile-active-bg)] text-white border-[var(--border-accent)] shadow-[0_0_20px_var(--tile-active-glow)] scale-[0.97]"
                   : "bg-[var(--bg-elevated)] text-[var(--text-main)] border-[var(--border-subtle)] hover:border-[var(--border-accent)]"
